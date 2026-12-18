@@ -1,0 +1,1117 @@
+<!<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Termómetro Foliar Multivariable — Dashboard MQTT</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg-main: #06131f;
+      --bg-panel: #0b1d2e;
+      --bg-card: #0e2438;
+      --bg-card-alt: #091928;
+      --border: #193b59;
+      --text: #eef6ff;
+      --muted: #8aa4be;
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.16);
+      --green-text: #4ade80;
+      --orange: #f97316;
+      --cyan: #0ea5e9;
+      --yellow: #eab308;
+      --red: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    }
+
+    body {
+      background: radial-gradient(circle at top left, #0c273d 0%, var(--bg-main) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 14px;
+    }
+
+    .app-shell {
+      max-width: 1380px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* TOP HEADER */
+    .topbar {
+      background: linear-gradient(90deg, rgba(11, 31, 49, 0.96), rgba(9, 24, 38, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      display: grid;
+      place-items: center;
+      color: var(--green-text);
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      font-size: 1.2rem;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .brand p {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .topbar-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .pill-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+
+    .pill-status.connected {
+      background: var(--green-soft);
+      color: var(--green-text);
+      border: 1px solid rgba(74, 222, 128, 0.35);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .clock-box {
+      text-align: right;
+      font-size: 0.78rem;
+      color: var(--muted);
+      padding: 0 6px;
+    }
+
+    .clock-time {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--text);
+      display: block;
+    }
+
+    .ctrl-btn {
+      background: var(--bg-card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+
+    .ctrl-btn:hover {
+      border-color: #2c628f;
+      background: #13314d;
+    }
+
+    .ctrl-btn.active-sim {
+      background: rgba(234, 179, 8, 0.16);
+      border-color: rgba(234, 179, 8, 0.5);
+      color: #fde047;
+    }
+
+    /* KPI GRID */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .kpi-card {
+      background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-card-alt) 100%);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 138px;
+    }
+
+    .kpi-card.accent-orange { border-top: 2px solid var(--orange); }
+    .kpi-card.accent-cyan   { border-top: 2px solid var(--cyan); }
+    .kpi-card.accent-yellow { border-top: 2px solid var(--yellow); }
+    .kpi-card.accent-green  { border-top: 2px solid var(--green-text); }
+
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: #cfe2f5;
+    }
+
+    .tag-badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green-text);
+      border: 1px solid rgba(74, 222, 128, 0.3);
+      white-space: nowrap;
+    }
+
+    .tag-badge.warn {
+      background: rgba(234, 179, 8, 0.16);
+      color: #fde047;
+      border-color: rgba(234, 179, 8, 0.35);
+    }
+
+    .tag-badge.alert {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+
+    .kpi-middle {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 8px 0 6px;
+    }
+
+    .kpi-num {
+      font-size: 2.05rem;
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -0.6px;
+    }
+
+    .kpi-unit {
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-left: 3px;
+    }
+
+    .kpi-icon-ghost {
+      opacity: 0.38;
+      flex-shrink: 0;
+    }
+
+    .kpi-bottom {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 0.76rem;
+    }
+
+    .delta-line {
+      color: #cbd5e1;
+      font-weight: 500;
+    }
+
+    .sensor-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+    }
+
+    .s-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    /* MAIN MIDDLE & LOWER LAYOUT */
+    .main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2.15fr) minmax(300px, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .left-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .charts-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .panel-card {
+      background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-card-alt) 100%);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.92rem;
+      font-weight: 700;
+    }
+
+    .chart-box {
+      position: relative;
+      height: 175px;
+      width: 100%;
+    }
+
+    /* SYSTEM STATUS SIDEBAR */
+    .sys-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .sys-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 4px;
+      border-bottom: 1px solid rgba(25, 59, 89, 0.55);
+    }
+
+    .sys-item:last-child {
+      border-bottom: none;
+    }
+
+    .sys-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .sys-name {
+      font-size: 0.84rem;
+      font-weight: 700;
+      display: block;
+    }
+
+    .sys-sub {
+      font-size: 0.74rem;
+      color: var(--muted);
+      display: block;
+    }
+
+    .status-chip {
+      font-size: 0.73rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green-text);
+      border: 1px solid rgba(74, 222, 128, 0.3);
+      white-space: nowrap;
+    }
+
+    .status-chip.standby {
+      background: rgba(148, 163, 184, 0.14);
+      color: #cbd5e1;
+      border-color: rgba(148, 163, 184, 0.28);
+    }
+
+    /* BOTTOM ROW */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr) minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    .alert-box-body {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 10px;
+    }
+
+    .check-circle {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: var(--green-soft);
+      border: 1px solid rgba(74, 222, 128, 0.4);
+      color: var(--green-text);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    .export-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .btn-csv {
+      background: #15803d;
+      color: #fff;
+      border: none;
+      padding: 8px 13px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .btn-pdf {
+      background: #b91c1c;
+      color: #fff;
+      border: none;
+      padding: 8px 13px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .info-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+      font-size: 0.8rem;
+    }
+
+    .info-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .info-row span:first-child {
+      color: var(--muted);
+    }
+
+    .info-row span:last-child {
+      font-weight: 600;
+      text-align: right;
+      word-break: break-all;
+    }
+
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      padding: 4px 6px;
+    }
+
+    /* RESPONSIVE */
+    @media (max-width: 1100px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+      .bottom-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+      .charts-row {
+        grid-template-columns: 1fr;
+      }
+      .kpi-num {
+        font-size: 1.8rem;
+      }
+      .chart-box {
+        height: 190px;
+      }
+    }
+
+    @media print {
+      body {
+        background: #fff;
+        color: #000;
+      }
+      .ctrl-btn, .export-btns {
+        display: none;
+      }
+      .panel-card, .kpi-card, .topbar {
+        background: #fff;
+        color: #000;
+        border: 1px solid #ccc;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ENCABEZADO -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+            <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Termómetro Foliar Multivariable</h1>
+          <p>Monitoreo inteligente para el cuidado de tus plantas</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <span id="mqttPill" class="pill-status">
+          <span class="dot"></span>
+          <span id="mqttStatusText">MQTT Desconectado</span>
+        </span>
+
+        <div class="clock-box">
+          <span id="clockTime" class="clock-time">--:--:--</span>
+          <span id="clockDate">-- --- ----</span>
+        </div>
+
+        <select id="windowSelect" class="ctrl-btn" title="Puntos visibles en gráfica">
+          <option value="20" selected>Últimas 20 lecturas</option>
+          <option value="40">Últimas 40 lecturas</option>
+          <option value="80">Últimas 80 lecturas</option>
+        </select>
+
+        <button id="simBtn" class="ctrl-btn" onclick="toggleSimulacion()">Simular datos</button>
+      </div>
+    </header>
+
+    <!-- TARJETAS KPI -->
+    <section class="kpi-grid">
+      <!-- Temp Foliar -->
+      <article class="kpi-card accent-orange">
+        <div class="kpi-top">
+          <div class="kpi-title-wrap">
+            <span style="color: var(--orange);">🌡️</span>
+            <span>Temperatura Foliar</span>
+          </div>
+          <span id="badgeTFoliar" class="tag-badge">✓ Normal</span>
+        </div>
+        <div class="kpi-middle">
+          <div class="kpi-num"><span id="valTFoliar">--</span><span class="kpi-unit">°C</span></div>
+          <div class="kpi-icon-ghost" style="color: var(--orange); font-size: 1.8rem;">🍃</div>
+        </div>
+        <div class="kpi-bottom">
+          <span id="deltaTFoliar" class="delta-line">Esperando lectura vs. anterior</span>
+          <span class="sensor-line"><span class="s-dot" style="background: var(--orange);"></span>Sensor: MLX90614</span>
+        </div>
+      </article>
+
+      <!-- Temp Ambiente -->
+      <article class="kpi-card accent-cyan">
+        <div class="kpi-top">
+          <div class="kpi-title-wrap">
+            <span style="color: var(--cyan);">🌡️</span>
+            <span>Temperatura Ambiente</span>
+          </div>
+          <span id="badgeTAmb" class="tag-badge">✓ Normal</span>
+        </div>
+        <div class="kpi-middle">
+          <div class="kpi-num"><span id="valTAmb">--</span><span class="kpi-unit">°C</span></div>
+          <div class="kpi-icon-ghost" style="color: var(--cyan); font-size: 1.8rem;">🏠</div>
+        </div>
+        <div class="kpi-bottom">
+          <span id="deltaTAmb" class="delta-line">Esperando lectura vs. anterior</span>
+          <span class="sensor-line"><span class="s-dot" style="background: var(--cyan);"></span>Sensor: SHT31</span>
+        </div>
+      </article>
+
+      <!-- Distancia -->
+      <article class="kpi-card accent-yellow">
+        <div class="kpi-top">
+          <div class="kpi-title-wrap">
+            <span style="color: var(--yellow);">📏</span>
+            <span>Distancia a Hoja</span>
+          </div>
+          <span id="badgeDist" class="tag-badge">✓ En rango</span>
+        </div>
+        <div class="kpi-middle">
+          <div class="kpi-num"><span id="valDist">--</span><span class="kpi-unit">cm</span></div>
+          <div class="kpi-icon-ghost" style="color: var(--yellow); font-size: 1.8rem;">🎯</div>
+        </div>
+        <div class="kpi-bottom">
+          <span id="deltaDist" class="delta-line">Rango de medición: 0 a 10 cm</span>
+          <span class="sensor-line"><span class="s-dot" style="background: var(--yellow);"></span>Sensor: VL6180X</span>
+        </div>
+      </article>
+
+      <!-- Humedad Suelo -->
+      <article class="kpi-card accent-green">
+        <div class="kpi-top">
+          <div class="kpi-title-wrap">
+            <span style="color: var(--green-text);">💧</span>
+            <span>Humedad del Suelo</span>
+          </div>
+          <span id="badgeHum" class="tag-badge">✓ Adecuada</span>
+        </div>
+        <div class="kpi-middle">
+          <div class="kpi-num"><span id="valHum">--</span><span class="kpi-unit">%</span></div>
+          <div class="kpi-icon-ghost" style="color: var(--green-text); font-size: 1.8rem;">🌱</div>
+        </div>
+        <div class="kpi-bottom">
+          <span id="deltaHum" class="delta-line">Esperando lectura vs. anterior</span>
+          <span class="sensor-line"><span class="s-dot" style="background: var(--green-text);"></span>Sensor: Capacitivo + ADS1115</span>
+        </div>
+      </article>
+    </section>
+
+    <!-- GRÁFICAS + ESTADO DEL SISTEMA -->
+    <section class="main-grid">
+      <div class="left-stack">
+        <div class="charts-row">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">📈 Temperatura Foliar vs. Ambiente</div>
+            </div>
+            <div class="chart-box"><canvas id="chartTemp"></canvas></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">💧 Humedad del Suelo</div>
+            </div>
+            <div class="chart-box"><canvas id="chartHum"></canvas></div>
+          </div>
+        </div>
+
+        <div class="charts-row">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">📏 Distancia a la Hoja (0–10 cm)</div>
+            </div>
+            <div class="chart-box"><canvas id="chartDist"></canvas></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">🌡️ Diferencia Térmica Foliar (ΔT)</div>
+            </div>
+            <div class="chart-box"><canvas id="chartDeltaT"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ESTADO DEL SISTEMA -->
+      <aside class="panel-card">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span style="color: var(--green-text);">✔</span>
+            <span>Estado del Sistema</span>
+          </div>
+        </div>
+
+        <div class="sys-list">
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>🌡️</span>
+              <div>
+                <span class="sys-name">MLX90614</span>
+                <span class="sys-sub">Temp. Foliar (IR)</span>
+              </div>
+            </div>
+            <span id="stMLX" class="status-chip standby">En espera</span>
+          </div>
+
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>🌡️</span>
+              <div>
+                <span class="sys-name">SHT31</span>
+                <span class="sys-sub">Temp. Ambiente</span>
+              </div>
+            </div>
+            <span id="stSHT" class="status-chip standby">En espera</span>
+          </div>
+
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>📏</span>
+              <div>
+                <span class="sys-name">VL6180X</span>
+                <span class="sys-sub">Distancia ToF (0–10 cm)</span>
+              </div>
+            </div>
+            <span id="stVL" class="status-chip standby">En espera</span>
+          </div>
+
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>🎛️</span>
+              <div>
+                <span class="sys-name">ADS1115</span>
+                <span class="sys-sub">Conversor ADC 16-bit</span>
+              </div>
+            </div>
+            <span id="stADS" class="status-chip standby">En espera</span>
+          </div>
+
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>🌱</span>
+              <div>
+                <span class="sys-name">Sensor Capacitivo</span>
+                <span class="sys-sub">Humedad Suelo</span>
+              </div>
+            </div>
+            <span id="stCap" class="status-chip standby">En espera</span>
+          </div>
+
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>📡</span>
+              <div>
+                <span class="sys-name">Conexión MQTT</span>
+                <span class="sys-sub">EMQX Cloud WSS</span>
+              </div>
+            </div>
+            <span id="stMQTT" class="status-chip standby">Desconectado</span>
+          </div>
+
+          <div class="sys-item">
+            <div class="sys-left">
+              <span>🔄</span>
+              <div>
+                <span class="sys-name">Última actualización</span>
+                <span class="sys-sub">Recepción de telemetría</span>
+              </div>
+            </div>
+            <span id="stLastAgo" style="font-size: 0.78rem; font-weight: 700; color: #cbd5e1;">--</span>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- FILA INFERIOR -->
+    <section class="bottom-grid">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div class="panel-title">⚠️ Alertas del Instrumento</div>
+          <span id="alertBadge" class="tag-badge">✓ Sin Alertas</span>
+        </div>
+        <div class="alert-box-body">
+          <div id="alertIcon" class="check-circle">✓</div>
+          <p id="alertText" style="font-size: 0.84rem; color: #cbd5e1;">
+            Esperando lecturas del sistema para evaluar rangos de operación.
+          </p>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div class="panel-title">📄 Registro de Datos</div>
+        </div>
+        <p style="font-size: 0.78rem; color: var(--muted);">
+          Descarga el historial de mediciones (<span id="rowCount">0</span> registros) en CSV o PDF.
+        </p>
+        <div class="export-btns">
+          <button class="btn-csv" onclick="exportarCSV()">Exportar CSV</button>
+          <button class="btn-pdf" onclick="window.print()">Exportar PDF</button>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div class="panel-title">🌿 Información del Proyecto</div>
+        </div>
+        <div class="info-rows">
+          <div class="info-row"><span>Versión:</span><span>2.0.0</span></div>
+          <div class="info-row"><span>Tópico:</span><span>proyecto/foliar/datos</span></div>
+          <div class="info-row"><span>Broker:</span><span>ze11d828.ala.us-east-1.emqxsl.com</span></div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Ciencia y Tecnología para una Agricultura Inteligente</span>
+      <span>Termómetro Foliar Multivariable · Puerto WSS: 8084</span>
+    </footer>
+  </div>
+
+  <script>
+    // --- CONFIGURACIÓN MQTT EMQX CLOUD ---
+    const MQTT_URL = "wss://ze11d828.ala.us-east-1.emqxsl.com:8084/mqtt";
+    const MQTT_TOPIC = "proyecto/foliar/datos";
+    const MQTT_OPTIONS = {
+      username: "XZESP32",
+      password: "XZARIANA",
+      clientId: "web_foliar_" + Math.random().toString(16).slice(2, 8),
+      clean: true,
+      reconnectPeriod: 3000
+    };
+
+    // --- RELOJ EN VIVO ---
+    function actualizarReloj() {
+      const now = new Date();
+      document.getElementById("clockTime").textContent = now.toLocaleTimeString("es-PE", { hour12: false });
+      document.getElementById("clockDate").textContent = now.toLocaleDateString("es-PE", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric"
+      });
+    }
+    setInterval(actualizarReloj, 1000);
+    actualizarReloj();
+
+    // --- ESTADO Y GRÁFICAS ---
+    let maxPoints = 20;
+    const labels = [];
+    const logs = [];
+    let prev = { tFoliar: null, tAmb: null, dist: null, hum: null };
+    let lastPacketTime = null;
+
+    document.getElementById("windowSelect").addEventListener("change", (e) => {
+      maxPoints = Number(e.target.value);
+      trimSeries();
+      refreshCharts();
+    });
+
+    const baseChartOptions = (minY, maxY, stepY) => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: {
+          labels: { color: "#cbd5e1", boxWidth: 14, font: { size: 11 } }
+        }
+      },
+      scales: {
+        x: {
+          ticks: { color: "#8aa4be", maxTicksLimit: 5, font: { size: 10 } },
+          grid: { color: "rgba(138, 164, 190, 0.1)" }
+        },
+        y: {
+          min: minY,
+          max: maxY,
+          ticks: { color: "#8aa4be", stepSize: stepY, font: { size: 10 } },
+          grid: { color: "rgba(138, 164, 190, 0.12)" }
+        }
+      }
+    });
+
+    const chartTemp = new Chart(document.getElementById("chartTemp"), {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          { label: "T. Foliar (°C)", data: [], borderColor: "#f97316", backgroundColor: "#f97316", borderWidth: 2, pointRadius: 2.5, tension: 0.35 },
+          { label: "T. Ambiente (°C)", data: [], borderColor: "#0ea5e9", backgroundColor: "#0ea5e9", borderWidth: 2, pointRadius: 2.5, tension: 0.35 }
+        ]
+      },
+      options: baseChartOptions(undefined, undefined, undefined)
+    });
+
+    const chartHum = new Chart(document.getElementById("chartHum"), {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          { label: "Humedad (%)", data: [], borderColor: "#22c55e", backgroundColor: "rgba(34, 197, 94, 0.15)", fill: true, borderWidth: 2, pointRadius: 2.5, tension: 0.35 }
+        ]
+      },
+      options: baseChartOptions(0, 100, 20)
+    });
+
+    const chartDist = new Chart(document.getElementById("chartDist"), {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          { label: "Distancia (cm)", data: [], borderColor: "#eab308", backgroundColor: "#eab308", borderWidth: 2, pointRadius: 2.5, tension: 0.25 }
+        ]
+      },
+      options: baseChartOptions(0, 10, 2)
+    });
+
+    const chartDeltaT = new Chart(document.getElementById("chartDeltaT"), {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          { label: "ΔT (°C)", data: [], borderColor: "#38bdf8", backgroundColor: "#38bdf8", borderWidth: 2, pointRadius: 2.5, tension: 0.35 }
+        ]
+      },
+      options: baseChartOptions(-5, 5, 1)
+    });
+
+    function trimSeries() {
+      while (labels.length > maxPoints) {
+        labels.shift();
+        chartTemp.data.datasets.forEach(d => d.data.shift());
+        chartHum.data.datasets[0].data.shift();
+        chartDist.data.datasets[0].data.shift();
+        chartDeltaT.data.datasets[0].data.shift();
+      }
+    }
+
+    function refreshCharts() {
+      chartTemp.update();
+      chartHum.update();
+      chartDist.update();
+      chartDeltaT.update();
+    }
+
+    function formatDelta(curr, previous, unit, decimals = 1) {
+      if (previous === null || Number.isNaN(previous)) return "Primera lectura registrada";
+      const diff = curr - previous;
+      const sign = diff > 0 ? "+" : "";
+      const arrow = diff > 0 ? "↑" : diff < 0 ? "↓" : "→";
+      return `${arrow} ${sign}${diff.toFixed(decimals)} ${unit} vs. anterior`;
+    }
+
+    function setOperativo() {
+      ["stMLX", "stSHT", "stVL", "stADS", "stCap"].forEach(id => {
+        const el = document.getElementById(id);
+        el.textContent = "Operativo";
+        el.classList.remove("standby");
+      });
+    }
+
+    function actualizarDashboard(data) {
+      const tFoliar = Number(data.t_foliar);
+      const tAmb    = Number(data.t_amb);
+      const dist    = Number(data.distancia);
+      const hum     = Number(data.hum_suelo);
+
+      if ([tFoliar, tAmb, dist, hum].some(Number.isNaN)) return;
+
+      setOperativo();
+
+      document.getElementById("valTFoliar").textContent = tFoliar.toFixed(1);
+      document.getElementById("valTAmb").textContent = tAmb.toFixed(1);
+      document.getElementById("valDist").textContent = dist.toFixed(1);
+      document.getElementById("valHum").textContent = hum.toFixed(0);
+
+      document.getElementById("deltaTFoliar").textContent = formatDelta(tFoliar, prev.tFoliar, "°C", 1);
+      document.getElementById("deltaTAmb").textContent = formatDelta(tAmb, prev.tAmb, "°C", 1);
+      document.getElementById("deltaDist").textContent = formatDelta(dist, prev.dist, "cm", 1);
+      document.getElementById("deltaHum").textContent = formatDelta(hum, prev.hum, "%", 0);
+
+      const badgeDist = document.getElementById("badgeDist");
+      if (dist >= 0 && dist <= 10) {
+        badgeDist.textContent = "✓ En rango";
+        badgeDist.className = "tag-badge";
+      } else {
+        badgeDist.textContent = "⚠ Fuera de rango";
+        badgeDist.className = "tag-badge warn";
+      }
+
+      const badgeHum = document.getElementById("badgeHum");
+      if (hum < 30) {
+        badgeHum.textContent = "⚠ Suelo seco";
+        badgeHum.className = "tag-badge alert";
+      } else {
+        badgeHum.textContent = "✓ Adecuada";
+        badgeHum.className = "tag-badge";
+      }
+
+      // Evaluación de alertas
+      const alertas = [];
+      if (dist > 10 || dist < 0) alertas.push(`Distancia fuera del rango 0–10 cm (${dist.toFixed(1)} cm)`);
+      if (hum < 30) alertas.push(`Humedad de suelo baja (${hum.toFixed(0)}%)`);
+      if (tFoliar - tAmb > 3.5) alertas.push(`Estrés térmico foliar elevado (ΔT = +${(tFoliar - tAmb).toFixed(1)} °C)`);
+
+      const alertBadge = document.getElementById("alertBadge");
+      const alertIcon = document.getElementById("alertIcon");
+      const alertText = document.getElementById("alertText");
+
+      if (alertas.length === 0) {
+        alertBadge.textContent = "✓ Sin Alertas";
+        alertBadge.className = "tag-badge";
+        alertIcon.textContent = "✓";
+        alertText.textContent = "Todas las mediciones se encuentran dentro de los rangos esperados.";
+      } else {
+        alertBadge.textContent = `⚠ ${alertas.length} Alerta(s)`;
+        alertBadge.className = "tag-badge alert";
+        alertIcon.textContent = "!";
+        alertText.textContent = alertas.join(" · ");
+      }
+
+      const hora = new Date().toLocaleTimeString("es-PE", { hour12: false });
+      lastPacketTime = Date.now();
+      document.getElementById("stLastAgo").textContent = "Hace 0 s";
+
+      labels.push(hora);
+      chartTemp.data.datasets[0].data.push(tFoliar);
+      chartTemp.data.datasets[1].data.push(tAmb);
+      chartHum.data.datasets[0].data.push(hum);
+      chartDist.data.datasets[0].data.push(dist);
+      chartDeltaT.data.datasets[0].data.push(Number((tFoliar - tAmb).toFixed(2)));
+
+      trimSeries();
+      refreshCharts();
+
+      logs.push({
+        hora,
+        t_foliar: tFoliar.toFixed(1),
+        t_amb: tAmb.toFixed(1),
+        distancia_cm: dist.toFixed(1),
+        humedad_pct: hum.toFixed(0)
+      });
+      document.getElementById("rowCount").textContent = logs.length;
+
+      prev = { tFoliar, tAmb, dist, hum };
+    }
+
+    setInterval(() => {
+      if (!lastPacketTime) return;
+      const seg = Math.floor((Date.now() - lastPacketTime) / 1000);
+      document.getElementById("stLastAgo").textContent = `Hace ${seg} s`;
+    }, 1000);
+
+    // --- CONEXIÓN MQTT ---
+    const mqttPill = document.getElementById("mqttPill");
+    const mqttStatusText = document.getElementById("mqttStatusText");
+    const stMQTT = document.getElementById("stMQTT");
+
+    const client = mqtt.connect(MQTT_URL, MQTT_OPTIONS);
+
+    client.on("connect", () => {
+      mqttPill.classList.add("connected");
+      mqttStatusText.textContent = "MQTT Conectado";
+      stMQTT.textContent = "Conectado";
+      stMQTT.classList.remove("standby");
+      client.subscribe(MQTT_TOPIC);
+    });
+
+    client.on("reconnect", () => {
+      mqttPill.classList.remove("connected");
+      mqttStatusText.textContent = "Reconectando...";
+      stMQTT.textContent = "Reconectando";
+      stMQTT.classList.add("standby");
+    });
+
+    client.on("error", () => {
+      mqttPill.classList.remove("connected");
+      mqttStatusText.textContent = "MQTT Desconectado";
+      stMQTT.textContent = "Sin conexión";
+      stMQTT.classList.add("standby");
+    });
+
+    client.on("message", (topic, payload) => {
+      if (topic !== MQTT_TOPIC) return;
+      try {
+        actualizarDashboard(JSON.parse(payload.toString()));
+      } catch (err) {
+        console.error("Error parseando JSON MQTT:", err);
+      }
+    });
+
+    // --- SIMULADOR PARA PRUEBAS SIN ESP32 ---
+    let simTimer = null;
+    function toggleSimulacion() {
+      const btn = document.getElementById("simBtn");
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+        btn.textContent = "Simular datos";
+        btn.classList.remove("active-sim");
+        return;
+      }
+      btn.textContent = "Detener simulación";
+      btn.classList.add("active-sim");
+
+      const tick = () => {
+        actualizarDashboard({
+          t_foliar: 27 + (Math.random() - 0.5) * 2.2,
+          t_amb: 28.5 + (Math.random() - 0.5) * 1.8,
+          distancia: Math.random() * 10,
+          hum_suelo: 62 + (Math.random() - 0.5) * 14
+        });
+      };
+
+      tick();
+      simTimer = setInterval(tick, 2000);
+    }
+
+    function exportarCSV() {
+      if (logs.length === 0) return;
+      const headers = ["hora", "t_foliar", "t_amb", "distancia_cm", "humedad_pct"];
+      const lines = [
+        headers.join(","),
+        ...logs.map(r => headers.map(h => r[h]).join(","))
+      ];
+      const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `mediciones_foliar_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  </script>
+</body>
+</html>
