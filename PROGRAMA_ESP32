@@ -1,0 +1,676 @@
+#include <Wire.h>
+#include <math.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include "Adafruit_VL6180X.h"
+#include <Adafruit_SHT31.h>
+#include <Adafruit_ADS1X15.h>
+#include <Adafruit_MLX90614.h>
+#include <ModbusRTUSlave.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+
+// =====================================
+// 1. CONFIGURACION I2C Y OLED 0.96"
+// =====================================
+#define SDA_PIN 21
+#define SCL_PIN 22
+
+const int ANCHO_OLED = 128;
+const int ALTO_OLED = 64;
+const uint8_t DIR_OLED = 0x3C;
+const int PIN_OLED_RESET = -1;
+
+Adafruit_SSD1306 display(ANCHO_OLED, ALTO_OLED, &Wire, PIN_OLED_RESET);
+
+// =====================================
+// BOTONES OLED (conectar cada boton entre GPIO y GND)
+// =====================================
+#define BTN_FOLIAR_PIN 33
+#define BTN_AMBIENTE_PIN 27
+#define BTN_DISTANCIA_PIN 14
+#define BTN_SUELO_PIN 13
+
+const unsigned long DEBOUNCE_MS = 60;
+const float DISTANCIA_MAX_CM = 10.0f;
+
+uint8_t variableSeleccionada = 0; 
+
+struct EstadoBoton {
+  uint8_t pin;
+  uint8_t pantalla;
+  bool lecturaEstable;
+  bool ultimaLecturaCruda;
+  unsigned long ultimoCambioMs;
+};
+
+EstadoBoton botones[4] = {
+  {BTN_FOLIAR_PIN,    1, HIGH, HIGH, 0},
+  {BTN_AMBIENTE_PIN,  2, HIGH, HIGH, 0},
+  {BTN_DISTANCIA_PIN, 3, HIGH, HIGH, 0},
+  {BTN_SUELO_PIN,     4, HIGH, HIGH, 0}
+};
+
+// =====================================
+// 2. SENSORES Y CALIBRACIONES
+// =====================================
+// VL6180X (Distancia)
+Adafruit_VL6180X vl = Adafruit_VL6180X();
+const float PENDIENTE_VL  = 1.056143f;
+const float INTERCEPTO_VL = -2.460833f;
+
+const float UMBRAL_CAMBIO_BRUSCO_MM = 5.0f;
+const float BANDA_RUIDO_MM          = 2.0f;
+const float ALPHA_REPOSO            = 0.10f;
+const float ALPHA_MEDIO             = 0.25f;
+const int   TAM_MEDIANA             = 3;
+
+uint8_t bufMediana[TAM_MEDIANA];
+int idxMediana = 0;
+int contMediana = 0;
+bool filtroInicializado = false;
+float rangoFiltradoMm = 0.0f;
+
+// SHT31 (Temperatura ambiente y humedad relativa)
+#define SHT31_ADDR 0x44
+Adafruit_SHT31 sht31 = Adafruit_SHT31();
+const float OFFSET_TEMP_C = 0.31f;
+
+// ADS1115 (Sensor capacitivo de humedad de suelo en A0)
+#define ADS1115_ADDR 0x48
+Adafruit_ADS1115 ads;
+const int ADC_SECO = 19940;
+const int ADC_HUMEDO = 7500;
+
+// MLX90614 (Temperatura infrarroja)
+#define MLX90614_ADDR 0x5A
+Adafruit_MLX90614 mlx;
+const float PENDIENTE_MLX = 1.05633084f;
+const float INTERCEPTO_MLX = -2.03073045f;
+const int MLX_NUM_MUESTRAS = 10;
+
+// Estado de hardware
+bool oledOK = false;
+bool vlOK   = false;
+bool shtOK  = false;
+bool adsOK  = false;
+bool mlxOK  = false;
+
+// Ultimas lecturas validas
+float tempAmbC      = NAN;
+float humAmbPct     = NAN;
+float humSueloPct   = NAN;
+int16_t adcSuelo    = 0;
+float voltajeSuelo  = 0.0f;
+float tempObjOriginalC = NAN;
+float tempObjC      = NAN; // Temperatura foliar corregida
+float deltaTFoliarAmbC = NAN;
+float distCalMm     = NAN;
+float distCalCm     = NAN;
+uint8_t distCrudaMm = 0;
+bool saltoDistancia = false;
+
+// =====================================
+// 3. COMUNICACION RS485 (MODBUS RTU)
+// =====================================
+#define RS485_RX_PIN 16
+#define RS485_TX_PIN 17
+#define MAX485_DE_RE  4
+const uint8_t SLAVE_ID = 1;
+const long RS485_BAUD = 9600;
+
+ModbusRTUSlave modbus(Serial2, MAX485_DE_RE);
+
+// Holding Registers (valores escalados x100):
+// Reg 0: Temperatura ambiente (C * 100)
+// Reg 1: Humedad de suelo (% * 100)
+// Reg 2: Temperatura infrarroja / objeto (C * 100)
+// Reg 3: Distancia calibrada (cm * 100)
+// Reg 4: Delta T foliar-ambiente (C * 100), interpretarlo como int16_t
+const uint8_t NUM_HOLDING_REGS = 5;
+uint16_t holdingRegisters[NUM_HOLDING_REGS] = {0, 0, 0, 0, 0};
+
+// =====================================
+// 4. WI-FI Y EMQX CLOUD (MQTT TLS)
+// =====================================
+const char* WIFI_SSID = "ANGELICA WIN";
+const char* WIFI_PASS = "AKIRA0408";
+
+const char* MQTT_HOST = "ze11d828.ala.us-east-1.emqxsl.com";
+const int   MQTT_PORT = 8883;
+const char* MQTT_USER = "XZESP32";
+const char* MQTT_PASS = "XZARIANA";
+const char* MQTT_TOPIC = "proyecto/foliar/datos";
+
+WiFiClientSecure tlsClient;
+PubSubClient mqttClient(tlsClient);
+
+// =====================================
+// 5. TEMPORIZADORES 
+// =====================================
+const unsigned long INTERVALO_SENSORES_MS = 1000;
+const unsigned long INTERVALO_MQTT_MS     = 2000;
+const unsigned long REINTENTO_WIFI_MS     = 5000;
+const unsigned long REINTENTO_MQTT_MS     = 3000;
+
+unsigned long ultimaLecturaSensores = 0;
+unsigned long ultimaPublicacionMqtt = 0;
+unsigned long ultimoIntentoWifi = 0;
+unsigned long ultimoIntentoMqtt = 0;
+
+// =====================================
+// FUNCIONES DE FILTRO Y CALIBRACION
+// =====================================
+uint8_t calcularMediana3(uint8_t nuevaMuestra) {
+  bufMediana[idxMediana] = nuevaMuestra;
+  idxMediana = (idxMediana + 1) % TAM_MEDIANA;
+  if (contMediana < TAM_MEDIANA) {
+    contMediana++;
+  }
+
+  uint8_t copia[TAM_MEDIANA];
+  for (int i = 0; i < contMediana; i++) {
+    copia[i] = bufMediana[i];
+  }
+
+  for (int i = 0; i < contMediana - 1; i++) {
+    for (int j = i + 1; j < contMediana; j++) {
+      if (copia[j] < copia[i]) {
+        uint8_t temp = copia[i];
+        copia[i] = copia[j];
+        copia[j] = temp;
+      }
+    }
+  }
+
+  return copia[contMediana / 2];
+}
+
+float actualizarFiltroMm(uint8_t lecturaCrudaMm, bool &huboCambioBrusco) {
+  huboCambioBrusco = false;
+  uint8_t muestraLimpiaMm = calcularMediana3(lecturaCrudaMm);
+
+  if (!filtroInicializado) {
+    rangoFiltradoMm = (float)muestraLimpiaMm;
+    filtroInicializado = true;
+    return rangoFiltradoMm;
+  }
+
+  float delta = fabs((float)muestraLimpiaMm - rangoFiltradoMm);
+
+  if (delta >= UMBRAL_CAMBIO_BRUSCO_MM) {
+    rangoFiltradoMm = (float)muestraLimpiaMm;
+    huboCambioBrusco = true;
+    return rangoFiltradoMm;
+  }
+
+  float alpha = (delta <= BANDA_RUIDO_MM) ? ALPHA_REPOSO : ALPHA_MEDIO;
+  rangoFiltradoMm = (alpha * (float)muestraLimpiaMm) + ((1.0f - alpha) * rangoFiltradoMm);
+  return rangoFiltradoMm;
+}
+
+float aplicarCalibracionVlMm(float distanciaMm) {
+  float calibradaMm = (PENDIENTE_VL * distanciaMm) + INTERCEPTO_VL;
+  return (calibradaMm < 0.0f) ? 0.0f : calibradaMm;
+}
+
+uint16_t escalarParaModbus(float valor) {
+  if (!isfinite(valor) || valor < 0.0f) return 0;
+  float escalado = valor * 100.0f;
+  if (escalado > 65535.0f) escalado = 65535.0f;
+  return (uint16_t)roundf(escalado);
+}
+
+uint16_t escalarConSignoParaModbus(float valor) {
+  if (!isfinite(valor)) return 0;
+  float escalado = valor * 100.0f;
+  if (escalado > 32767.0f) escalado = 32767.0f;
+  if (escalado < -32768.0f) escalado = -32768.0f;
+  int16_t valorSigned = (int16_t)roundf(escalado);
+  return (uint16_t)valorSigned;
+}
+
+bool distanciaFueraDeRango() {
+  return isfinite(distCalCm) && (distCalCm > DISTANCIA_MAX_CM);
+}
+
+// =====================================
+// LECTURA DE LOS 4 SENSORES
+// =====================================
+void leerSensores() {
+  // 1. SHT31: Temperatura ambiente calibrada y humedad relativa
+  if (shtOK) {
+    float tCruda = sht31.readTemperature();
+    float hCruda = sht31.readHumidity();
+    if (!isnan(tCruda) && isfinite(tCruda)) {
+      tempAmbC = tCruda - OFFSET_TEMP_C;
+    } else {
+      tempAmbC = NAN;
+    }
+    if (!isnan(hCruda) && isfinite(hCruda)) {
+      humAmbPct = constrain(hCruda, 0.0f, 100.0f);
+    } else {
+      humAmbPct = NAN;
+    }
+  }
+
+  // 2. ADS1115 + Sensor capacitivo en A0: Humedad de suelo
+  if (adsOK) {
+    adcSuelo = ads.readADC_SingleEnded(0);
+    voltajeSuelo = ads.computeVolts(adcSuelo);
+    if (ADC_SECO != ADC_HUMEDO) {
+      float pct = ((float)(ADC_SECO - adcSuelo) / (float)(ADC_SECO - ADC_HUMEDO)) * 100.0f;
+      humSueloPct = constrain(pct, 0.0f, 100.0f);
+    } else {
+      humSueloPct = NAN;
+    }
+  }
+
+  // 3. MLX90614: promedio de 10 lecturas y regresion actualizada
+  if (mlxOK) {
+    float sumaObj = 0.0f;
+    int muestrasValidas = 0;
+
+    for (int i = 0; i < MLX_NUM_MUESTRAS; i++) {
+      float tObj = mlx.readObjectTempC();
+      if (isfinite(tObj) && tObj >= -70.0f && tObj <= 380.0f) {
+        sumaObj += tObj;
+        muestrasValidas++;
+      }
+      delay(50);
+    }
+
+    if (muestrasValidas > 0) {
+      tempObjOriginalC = sumaObj / muestrasValidas;
+      tempObjC = PENDIENTE_MLX * tempObjOriginalC + INTERCEPTO_MLX;
+    } else {
+      tempObjOriginalC = NAN;
+      tempObjC = NAN;
+    }
+  }
+
+  // Diferencia termica foliar-ambiente 
+  if (isfinite(tempObjC) && isfinite(tempAmbC)) {
+    deltaTFoliarAmbC = tempObjC - tempAmbC;
+  } else {
+    deltaTFoliarAmbC = NAN;
+  }
+
+  // 4. VL6180X: Distancia con filtro adaptativo y calibracion
+  if (vlOK) {
+    uint8_t rango = vl.readRange();
+    uint8_t estado = vl.readRangeStatus();
+    distCrudaMm = rango;
+
+    if (estado == VL6180X_ERROR_NONE) {
+      float filtradoMm = actualizarFiltroMm(rango, saltoDistancia);
+      distCalMm = aplicarCalibracionVlMm(filtradoMm);
+      distCalCm = distCalMm / 10.0f;
+    } else {
+      saltoDistancia = false;
+      distCalMm = NAN;
+      distCalCm = NAN;
+    }
+  }
+
+  // Actualizar registros Modbus RTU
+  holdingRegisters[0] = escalarParaModbus(tempAmbC);
+  holdingRegisters[1] = escalarParaModbus(humSueloPct);
+  holdingRegisters[2] = escalarParaModbus(tempObjC);
+  holdingRegisters[3] = escalarParaModbus(distCalCm);
+  holdingRegisters[4] = escalarConSignoParaModbus(deltaTFoliarAmbC);
+
+  // Log por monitor serial
+  Serial.println("----------------------------------------------------");
+  Serial.print("T. Amb (SHT31): ");
+  isfinite(tempAmbC) ? Serial.printf("%.2f C", tempAmbC) : Serial.print("ERR");
+  Serial.print(" | Hum. Suelo (ADS1115): ");
+  isfinite(humSueloPct) ? Serial.printf("%.2f %% (ADC=%d, %.3fV)", humSueloPct, adcSuelo, voltajeSuelo) : Serial.print("ERR");
+  Serial.println();
+
+  Serial.print("T. IR original (MLX90614): ");
+  isfinite(tempObjOriginalC) ? Serial.printf("%.2f C", tempObjOriginalC) : Serial.print("ERR");
+  Serial.print(" | T. IR corregida: ");
+  isfinite(tempObjC) ? Serial.printf("%.2f C", tempObjC) : Serial.print("ERR");
+  Serial.print(" | Delta T foliar-ambiente: ");
+  isfinite(deltaTFoliarAmbC) ? Serial.printf("%.2f C", deltaTFoliarAmbC) : Serial.print("ERR");
+  Serial.println();
+
+  Serial.print("Dist. (VL6180X): ");
+  if (isfinite(distCalCm)) {
+    Serial.printf("%.2f cm (%.1f mm, cruda=%u mm)", distCalCm, distCalMm, distCrudaMm);
+    if (distanciaFueraDeRango()) {
+      Serial.print(" [ALERTA: FUERA DE RANGO > 10 cm]");
+    }
+  } else {
+    Serial.print("ERR");
+  }
+  Serial.println();
+
+  Serial.printf("Modbus HR[0..4]: %u, %u, %u, %u, %u\n",
+                holdingRegisters[0], holdingRegisters[1], holdingRegisters[2], holdingRegisters[3], holdingRegisters[4]);
+}
+
+// =====================================
+// BOTONES Y PANTALLA OLED
+// =====================================
+void revisarBotones() {
+  unsigned long ahora = millis();
+
+  for (int i = 0; i < 4; i++) {
+    bool lecturaActual = digitalRead(botones[i].pin);
+
+    if (lecturaActual != botones[i].ultimaLecturaCruda) {
+      botones[i].ultimoCambioMs = ahora;
+      botones[i].ultimaLecturaCruda = lecturaActual;
+    }
+
+    if ((ahora - botones[i].ultimoCambioMs) >= DEBOUNCE_MS) {
+      if (lecturaActual != botones[i].lecturaEstable) {
+        botones[i].lecturaEstable = lecturaActual;
+
+        // Flanco de bajada: boton presionado (INPUT_PULLUP -> LOW)
+        if (botones[i].lecturaEstable == LOW) {
+          if (variableSeleccionada == botones[i].pantalla) {
+            // Si ya estaba en esa variable, volver a la pantalla principal
+            variableSeleccionada = 0;
+          } else {
+            // Mostrar y fijar la variable del boton presionado
+            variableSeleccionada = botones[i].pantalla;
+          }
+        }
+      }
+    }
+  }
+}
+
+void actualizarOled() {
+  if (!oledOK) return;
+
+  bool fueraRango = distanciaFueraDeRango();
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+
+  if (variableSeleccionada == 0) {
+    display.setCursor(0, 0);
+    display.println("TERMOMETRO INFRARROJO");
+    display.drawLine(0, 10, ANCHO_OLED - 1, 10, SSD1306_WHITE);
+
+    display.setCursor(0, 14);
+    if (isfinite(tempObjC)) display.printf("T. Foliar: %.1f C", tempObjC);
+    else display.print("T. Foliar: --.- C");
+
+    display.setCursor(0, 24);
+    if (isfinite(tempAmbC)) display.printf("T. Amb:    %.1f C", tempAmbC);
+    else display.print("T. Amb:    --.- C");
+
+    display.setCursor(0, 34);
+    if (isfinite(distCalCm)) display.printf("Dist:      %.1f cm", distCalCm);
+    else display.print("Dist:      --.- cm");
+
+    display.setCursor(0, 44);
+    if (isfinite(humSueloPct)) display.printf("Hum. Suelo:%.1f %%", humSueloPct);
+    else display.print("Hum. Suelo:--.- %%");
+
+    // Fila inferior: alerta si distancia > 10 cm
+    display.setCursor(0, 55);
+    if (fueraRango) {
+      display.print("ALERTA: FUERA RANGO");
+    } else {
+      display.print("Estado: OK");
+    }
+  } else {
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    if (variableSeleccionada == 1) display.println("Temp. Foliar [FIJO]");
+    if (variableSeleccionada == 2) display.println("Temp. Ambiente [FIJO]");
+    if (variableSeleccionada == 3) display.println("Distancia [FIJO]");
+    if (variableSeleccionada == 4) display.println("Hum. Suelo [FIJO]");
+    display.drawLine(0, 11, ANCHO_OLED - 1, 11, SSD1306_WHITE);
+
+    if (variableSeleccionada == 3 && fueraRango) {
+      // Pantalla de alerta cuando se ve Distancia y supera 10 cm
+      display.setTextSize(1);
+      display.setCursor(0, 16);
+      display.println("AFUERA DEL RANGO!");
+      display.setTextSize(2);
+      display.setCursor(0, 28);
+      display.printf("%.1f cm", distCalCm);
+      display.setTextSize(1);
+      display.setCursor(0, 52);
+      display.print("Max: 10.0 cm");
+    } else {
+      display.setTextSize(2);
+      display.setCursor(0, 22);
+      if (variableSeleccionada == 1) {
+        if (isfinite(tempObjC)) display.printf("%.1f C", tempObjC);
+        else display.print("--.- C");
+      } else if (variableSeleccionada == 2) {
+        if (isfinite(tempAmbC)) display.printf("%.1f C", tempAmbC);
+        else display.print("--.- C");
+      } else if (variableSeleccionada == 3) {
+        if (isfinite(distCalCm)) display.printf("%.1f cm", distCalCm);
+        else display.print("--.- cm");
+      } else if (variableSeleccionada == 4) {
+        if (isfinite(humSueloPct)) display.printf("%.1f %%", humSueloPct);
+        else display.print("--.- %%");
+      }
+
+      if (fueraRango) {
+        display.setTextSize(1);
+        display.setCursor(0, 52);
+        display.print("ALERTA: DIST > 10cm");
+      }
+    }
+  }
+
+  display.display();
+}
+
+// =====================================
+// CONEXION WIFI Y MQTT 
+// =====================================
+void mantenerWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return;
+
+  unsigned long ahora = millis();
+  if (ahora - ultimoIntentoWifi >= REINTENTO_WIFI_MS) {
+    ultimoIntentoWifi = ahora;
+    Serial.print("Conectando a WiFi: ");
+    Serial.println(WIFI_SSID);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
+}
+
+void mantenerMQTT() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (mqttClient.connected()) return;
+
+  unsigned long ahora = millis();
+  if (ahora - ultimoIntentoMqtt >= REINTENTO_MQTT_MS) {
+    ultimoIntentoMqtt = ahora;
+    String clientId = "esp32_foliar_" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    Serial.print("Conectando a EMQX Cloud... ");
+    if (mqttClient.connect(clientId.c_str(), MQTT_USER, MQTT_PASS)) {
+      Serial.println("conectado.");
+    } else {
+      Serial.printf("fallo (rc=%d)\n", mqttClient.state());
+    }
+  }
+}
+
+void publicarMQTT() {
+  if (!mqttClient.connected()) return;
+
+  JsonDocument doc;
+
+  if (isfinite(tempObjOriginalC)) {
+    doc["t_foliar_original"] = roundf(tempObjOriginalC * 100.0f) / 100.0f;
+  } else {
+    doc["t_foliar_original"] = nullptr;
+  }
+
+  if (isfinite(tempObjC)) {
+    doc["t_foliar"] = roundf(tempObjC * 100.0f) / 100.0f;
+  } else {
+    doc["t_foliar"] = nullptr;
+  }
+
+  if (isfinite(deltaTFoliarAmbC)) {
+    doc["delta_t_foliar_amb"] = roundf(deltaTFoliarAmbC * 100.0f) / 100.0f;
+  } else {
+    doc["delta_t_foliar_amb"] = nullptr;
+  }
+
+  if (isfinite(tempAmbC)) {
+    doc["t_amb"] = roundf(tempAmbC * 10.0f) / 10.0f;
+  } else {
+    doc["t_amb"] = nullptr;
+  }
+
+  if (isfinite(distCalCm)) {
+    doc["distancia"] = roundf(distCalCm * 10.0f) / 10.0f;
+  } else {
+    doc["distancia"] = nullptr;
+  }
+
+  if (isfinite(humSueloPct)) {
+    doc["hum_suelo"] = (int)roundf(humSueloPct);
+  } else {
+    doc["hum_suelo"] = nullptr;
+  }
+
+  if (isfinite(humAmbPct)) {
+    doc["hum_amb"] = roundf(humAmbPct * 10.0f) / 10.0f;
+  } else {
+    doc["hum_amb"] = nullptr;
+  }
+
+  char payload[320];
+  serializeJson(doc, payload, sizeof(payload));
+
+  if (mqttClient.publish(MQTT_TOPIC, payload)) {
+    Serial.print("MQTT publicado: ");
+    Serial.println(payload);
+  } else {
+    Serial.println("Error al publicar por MQTT.");
+  }
+}
+
+// =====================================
+// SETUP
+// =====================================
+void setup() {
+  Serial.begin(115200);
+  delay(250);
+
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(100000);
+
+  pinMode(BTN_FOLIAR_PIN, INPUT_PULLUP);
+  pinMode(BTN_AMBIENTE_PIN, INPUT_PULLUP);
+  pinMode(BTN_DISTANCIA_PIN, INPUT_PULLUP);
+  pinMode(BTN_SUELO_PIN, INPUT_PULLUP);
+
+  // 1. OLED 0.96"
+  oledOK = display.begin(SSD1306_SWITCHCAPVCC, DIR_OLED);
+  if (oledOK) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 12);
+    display.println("Iniciando sistema...");
+    display.setCursor(0, 28);
+    display.println("Sensores+RS485+MQTT");
+    display.display();
+  } else {
+    Serial.println("ADVERTENCIA: OLED no detectada en 0x3C.");
+  }
+
+  // 2. SHT31
+  shtOK = sht31.begin(SHT31_ADDR) || sht31.begin(0x45);
+  if (shtOK) {
+    sht31.heater(false);
+    Serial.println("SHT31: OK");
+  } else {
+    Serial.println("ADVERTENCIA: SHT31 no detectado.");
+  }
+
+  // 3. ADS1115
+  adsOK = ads.begin(ADS1115_ADDR, &Wire);
+  if (adsOK) {
+    ads.setGain(GAIN_ONE);
+    Serial.println("ADS1115: OK");
+  } else {
+    Serial.println("ADVERTENCIA: ADS1115 no detectado en 0x48.");
+  }
+
+  // 4. MLX90614: no se modifica la emisividad EEPROM
+  mlxOK = mlx.begin(MLX90614_ADDR, &Wire);
+  if (mlxOK) {
+    Serial.print("MLX90614: OK | Emisividad almacenada: ");
+    Serial.println(mlx.readEmissivity(), 3);
+  } else {
+    Serial.println("ADVERTENCIA: MLX90614 no detectado en 0x5A.");
+  }
+
+  // 5. VL6180X
+  vlOK = vl.begin(&Wire);
+  if (vlOK) {
+    Serial.println("VL6180X: OK");
+  } else {
+    Serial.println("ADVERTENCIA: VL6180X no detectado.");
+  }
+
+  // 6. RS485 Modbus RTU Slave
+  Serial2.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  modbus.configureHoldingRegisters(holdingRegisters, NUM_HOLDING_REGS);
+  modbus.begin(SLAVE_ID, RS485_BAUD);
+  Serial.printf("RS485 Modbus RTU iniciado (ID=%u, %ld bps, RX=%d, TX=%d, DE/RE=%d)\n",
+                SLAVE_ID, RS485_BAUD, RS485_RX_PIN, RS485_TX_PIN, MAX485_DE_RE);
+
+  // 7. WiFi y MQTT TLS
+  WiFi.mode(WIFI_STA);
+  tlsClient.setInsecure();
+  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+  mantenerWiFi();
+}
+
+// =====================================
+// LOOP PRINCIPAL
+// =====================================
+void loop() {
+  // Maxima prioridad a peticiones Modbus RTU sobre RS-485
+  modbus.poll();
+
+  // Mantener conectividad WiFi y MQTT sin bloquear el bus RS-485
+  mantenerWiFi();
+  mantenerMQTT();
+  if (mqttClient.connected()) {
+    mqttClient.loop();
+  }
+
+  unsigned long ahora = millis();
+
+  // Lectura periodica de sensores y actualizacion de registros Modbus
+  if (ahora - ultimaLecturaSensores >= INTERVALO_SENSORES_MS) {
+    ultimaLecturaSensores = ahora;
+    leerSensores();
+  }
+
+  // Publicacion periodica al broker MQTT
+  if (ahora - ultimaPublicacionMqtt >= INTERVALO_MQTT_MS) {
+    ultimaPublicacionMqtt = ahora;
+    publicarMQTT();
+  }
+
+  // Lectura de botones y actualizacion de pantalla OLED
+  revisarBotones();
+  actualizarOled();
+
+  delay(2);
+}
