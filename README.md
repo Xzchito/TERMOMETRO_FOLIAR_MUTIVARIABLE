@@ -205,7 +205,7 @@ termometro-foliar-multivariable/
 
 ## Autores
 
-- **Yovera Sirlupu, Dany Smith** — Universidad Nacional de Piura
-- **Viera Calle, Kevin Jaime** — Universidad Nacional de Piura
-- **Docente asesor:** Ing. Yonatan Aguirre — *Instrumentación Industrial*
+- **Yovera Sirlupu, Dany Smith** 
+- **Viera Calle, Kevin Jaime** 
+- **Docente asesor:** Ing. Yonatan Aguirre 
 ````[cite: 4]
