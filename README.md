@@ -4,7 +4,6 @@ Termómetro foliar portátil y multivariable de código abierto y bajo costo bas
 
 El instrumento integra visualización local en pantalla OLED con navegación mediante 4 pulsadores, comunicación industrial cableada **RS485 (Modbus RTU)** y telemetría inalámbrica **Wi-Fi mediante MQTT sobre TLS (EMQX Cloud)** conectada a un dashboard web en tiempo real.
 
-> **Estado:** prototipo funcional V1. Desarrollado para el curso de *Instrumentación Industrial* — Escuela Profesional de Ingeniería Electrónica y Telecomunicaciones, **Universidad Nacional de Piura (UNP)**, Piura, Perú (2026).
 
 **Enlaces rápidos:** [Características](#características-principales) · [Descripción del sistema](#descripción-general-del-sistema) · [Modelo de medición](#modelo-de-medición) · [Comunicaciones](#comunicaciones-y-registros) · [Diagnóstico](#diagnóstico-y-seguridad) · [Hardware](#hardware) · [Repositorio](#diseño-del-repositorio) · [Primeros pasos](#primeros-pasos) · [Calibración](#flujo-de-trabajo-de-calibración) · [Costos](#bom-y-costos-estimados)
 
