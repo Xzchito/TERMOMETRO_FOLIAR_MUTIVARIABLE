@@ -139,7 +139,6 @@ termometro-foliar-multivariable/
 │   └── main.ino              # Adquisición I2C, calibración, OLED, Modbus y MQTT
 ├── software/                 # Dashboard web (Python / MQTT / Netlify)
 ├── hardware/                 # Esquemáticos, diseño de PCBs y modelos 3D
-├── calibration/              # Scripts de MATLAB, tablas de datos y gráficas
 └── docs/                     # Informe final y hojas de datos de referencia
 ```
 
